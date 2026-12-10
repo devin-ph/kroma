@@ -38,6 +38,24 @@ pub fn command_exists(bin: &str) -> bool {
     std::env::split_paths(&path_var).any(|dir| dir.join(bin).is_file())
 }
 
+/// Resolve an executable in `PATH` or fallback to `$HOME/.local/bin/<bin>`.
+pub fn resolve_bin(bin: &str, home: &Path) -> Option<std::path::PathBuf> {
+    let p = Path::new(bin);
+    if bin.contains('/') {
+        return p.is_file().then(|| p.to_path_buf());
+    }
+    if let Some(path_var) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            let cand = dir.join(bin);
+            if cand.is_file() {
+                return Some(cand);
+            }
+        }
+    }
+    let local_bin = home.join(".local/bin").join(bin);
+    local_bin.is_file().then_some(local_bin)
+}
+
 fn daemon_responds(bin: &str) -> bool {
     command_exists(bin)
         && Command::new(bin)

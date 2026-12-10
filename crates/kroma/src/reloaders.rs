@@ -13,7 +13,7 @@ use image::codecs::jpeg::JpegEncoder;
 use image::RgbImage;
 use sha2::{Digest, Sha256};
 
-use crate::backends::command_exists;
+use crate::backends::{command_exists, resolve_bin};
 use crate::cache::{atomic_write, ensure_private_dir};
 use crate::color::Polarity;
 use crate::config::{KromaConfig, ResolvedPaths};
@@ -113,14 +113,14 @@ pub fn reload_one(consumer: &Consumer, ctx: &ReloadContext<'_>) -> Result<bool> 
             let Some((bin, args)) = expanded.split_first() else {
                 return Ok(false);
             };
-            if !command_exists(bin) && !Path::new(bin).is_file() {
+            let Some(exe) = resolve_bin(bin, &ctx.paths.home) else {
                 return Ok(false);
-            }
-            let out = Command::new(bin)
+            };
+            let out = Command::new(&exe)
                 .args(args)
                 .stdin(Stdio::null())
                 .output()
-                .with_context(|| format!("failed to run `{bin}`"))?;
+                .with_context(|| format!("failed to run `{}`", exe.display()))?;
             if !out.status.success() {
                 bail!(
                     "{} reload failed: {}",
@@ -198,8 +198,10 @@ fn reload_spotify(ctx: &ReloadContext<'_>) -> Result<bool> {
     if !out.status.success() {
         bail!("spicetify refresh failed: {}", String::from_utf8_lossy(&out.stderr).trim());
     }
-    if command_exists("spotify-live-reload") && process_running("spotify") {
-        let _ = Command::new("spotify-live-reload")
+    if let Some(live_reload) = resolve_bin("spotify-live-reload", &ctx.paths.home)
+        && process_running("spotify")
+    {
+        let _ = Command::new(live_reload)
             .stdin(Stdio::null())
             .output();
     }
