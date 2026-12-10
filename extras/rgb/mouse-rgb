@@ -1,0 +1,198 @@
+#!/usr/bin/env python3
+"""Generic model-agnostic RGB mouse colour sync for kroma.
+
+    mouse-rgb [#rrggbb]
+
+Without an argument, reads the accent kroma committed to
+$XDG_CONFIG_HOME/theme-generated/mouse-rgb. Converts sRGB to linear light and scales
+the strongest channel to full brightness so physical mouse LEDs match the wallpaper's hue.
+
+Auto-detection order (no model hardcoding; exits 0 silently if no RGB mouse/daemon exists):
+  1. OpenRGB server (`openrgb --client`) -> every device with `Type: Mouse`
+  2. libratbag (`ratbagctl`)             -> every connected mouse LED
+  3. Linux multicolor LED sysfs          -> `/sys/class/leds/*mouse*/multi_intensity`
+"""
+import os
+from pathlib import Path
+import re
+import shutil
+import socket
+import subprocess
+import sys
+
+CONFIG = Path(os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config')
+COMMITTED = CONFIG / 'theme-generated' / 'mouse-rgb'
+FALLBACK = CONFIG / 'theme-generated' / 'keyboard-rgb'
+
+
+def linear_led_rgb(hex_colour: str) -> tuple[int, int, int]:
+    raw = hex_colour.lstrip('#')
+    def to_lin(pair: str) -> float:
+        c = int(pair, 16) / 255.0
+        return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+    rgb = [to_lin(raw[i:i + 2]) for i in (0, 2, 4)]
+    top = max(rgb)
+    if top == 0.0:
+        return (255, 255, 255)
+    return tuple(round(255 * c / top) for c in rgb)  # type: ignore[return-value]
+
+
+def openrgb_server_alive() -> bool:
+    try:
+        with socket.create_connection(('127.0.0.1', 6742), timeout=0.25):
+            return True
+    except OSError:
+        return False
+
+
+def sync_openrgb(hex_no_hash: str, verbose: bool = False) -> int:
+    if not shutil.which('openrgb'):
+        return 0
+    use_client = openrgb_server_alive()
+    base = ['openrgb', '--client', '127.0.0.1'] if use_client else ['openrgb', '--noautoconnect']
+    timeout = 3 if use_client else 8
+    try:
+        out = subprocess.check_output(
+            [*base, '--list-devices'],
+            text=True, stderr=None if verbose else subprocess.DEVNULL, timeout=timeout,
+        )
+    except (OSError, subprocess.SubprocessError) as err:
+        if verbose:
+            print(f'mouse-rgb: openrgb list failed ({base}): {err}', file=sys.stderr)
+        return 0
+
+    devices: list[tuple[str, str | None]] = []
+    cur_idx: str | None = None
+    is_mouse = False
+    preferred_mode: str | None = None
+
+    def flush():
+        if cur_idx is not None and is_mouse:
+            devices.append((cur_idx, preferred_mode))
+
+    for line in out.splitlines():
+        m = re.match(r'^(\d+):\s+(.+)$', line)
+        if m:
+            flush()
+            cur_idx = m.group(1)
+            is_mouse = 'mouse' in m.group(2).lower()
+            preferred_mode = None
+            continue
+        stripped = line.strip()
+        if stripped.startswith('Type:') and 'mouse' in stripped.lower():
+            is_mouse = True
+        elif stripped.startswith('Modes:'):
+            modes_text = stripped.split(':', 1)[1]
+            for candidate in ('Direct', 'Static'):
+                if re.search(rf'\b{candidate}\b', modes_text, re.IGNORECASE):
+                    preferred_mode = candidate
+                    break
+    flush()
+
+    applied = 0
+    for idx, mode in devices:
+        attempts = [mode.lower()] if mode else ['direct', 'static', None]
+        for try_mode in attempts:
+            cmd = [*base, '-d', idx]
+            if try_mode:
+                cmd += ['-m', try_mode]
+            cmd += ['-c', hex_no_hash]
+            if verbose:
+                print('mouse-rgb: exec', ' '.join(cmd), file=sys.stderr)
+            res = subprocess.run(cmd, stdin=subprocess.DEVNULL,
+                                 stdout=None if verbose else subprocess.DEVNULL,
+                                 stderr=None if verbose else subprocess.DEVNULL,
+                                 timeout=timeout, check=False)
+            if res.returncode == 0:
+                applied += 1
+                break
+    return applied
+
+
+def sync_ratbag(hex_no_hash: str) -> int:
+    if not shutil.which('ratbagctl'):
+        return 0
+    try:
+        listing = subprocess.check_output(
+            ['ratbagctl', 'list'],
+            text=True, stderr=subprocess.DEVNULL, timeout=3,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return 0
+
+    applied = 0
+    for line in listing.splitlines():
+        if ':' not in line:
+            continue
+        dev_id = line.split(':', 1)[0].strip()
+        if not dev_id:
+            continue
+        try:
+            info = subprocess.check_output(
+                ['ratbagctl', dev_id, 'info'],
+                text=True, stderr=subprocess.DEVNULL, timeout=3,
+            )
+        except (OSError, subprocess.SubprocessError):
+            continue
+        led_ids = sorted(set(re.findall(r'LED:\s*(\d+)', info)))
+        for led in led_ids:
+            res = subprocess.run(
+                ['ratbagctl', dev_id, 'led', led, 'set', 'mode', 'on', 'color', hex_no_hash],
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL, timeout=3, check=False,
+            )
+            if res.returncode == 0:
+                applied += 1
+    return applied
+
+
+def sync_sysfs(rgb: tuple[int, int, int]) -> int:
+    applied = 0
+    leds_root = Path('/sys/class/leds')
+    if not leds_root.is_dir():
+        return 0
+    payload = f'{rgb[0]} {rgb[1]} {rgb[2]}\n'
+    for attr in sorted(leds_root.glob('*mouse*/multi_intensity')):
+        try:
+            attr.write_text(payload)
+            applied += 1
+        except OSError:
+            continue
+    return applied
+
+
+def main() -> int:
+    args = [a for a in sys.argv[1:] if a not in ('-v', '--verbose')]
+    verbose = len(args) != len(sys.argv[1:])
+    raw = ''
+    if args:
+        raw = args[0].strip()
+    else:
+        for path in (COMMITTED, FALLBACK):
+            try:
+                raw = path.read_text().strip()
+                if raw:
+                    break
+            except OSError:
+                continue
+    if not raw:
+        return 0
+    if not re.fullmatch(r'#?[0-9a-fA-F]{6}', raw):
+        print(f'mouse-rgb: not a hex colour: {raw!r}', file=sys.stderr)
+        return 1
+
+    rgb = linear_led_rgb(raw)
+    hex_no_hash = f'{rgb[0]:02x}{rgb[1]:02x}{rgb[2]:02x}'
+    if verbose:
+        print(f'mouse-rgb: input={raw} -> scaled=#{hex_no_hash}', file=sys.stderr)
+
+    if sync_openrgb(hex_no_hash, verbose=verbose) > 0:
+        return 0
+    if sync_ratbag(hex_no_hash) > 0:
+        return 0
+    sync_sysfs(rgb)
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

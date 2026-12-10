@@ -639,14 +639,31 @@ pub fn apply(
                 std::thread::sleep(Duration::from_millis((wake_ms - now) as u64));
             }
             let _post_lock = acquire_lock(&paths.state_dir, "post.lock")?;
-            if let Ok(latest) = fs::read_to_string(paths.state_dir.join("latest-activation"))
-                && latest.trim() != job.req_id
-            {
+            let is_superseded = || -> bool {
+                if !job.wallpaper.is_file() {
+                    return true;
+                }
+                if let Ok(latest_req) = fs::read_to_string(paths.state_dir.join("latest-request"))
+                    && latest_req.trim() != job.req_id
+                {
+                    return true;
+                }
+                if let Ok(latest_act) = fs::read_to_string(paths.state_dir.join("latest-activation"))
+                    && latest_act.trim() != job.req_id
+                {
+                    return true;
+                }
+                false
+            };
+            if is_superseded() {
                 return Ok(());
             }
             let consumers = load_manifest(&paths.manifest)?;
             let backend = resolve_backend(&job.backend)?;
             let warnings = run_post_phase(job_dir, &consumers, &job.wallpaper, backend, paths, config, false);
+            if is_superseded() {
+                return Ok(());
+            }
             for w in &warnings {
                 log_line(&paths.state_dir, &format!("[post warning] {w}"));
             }
