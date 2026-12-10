@@ -1,0 +1,8 @@
+[Unit]
+Description=Synchronize kroma thumbnail and palette caches in background
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/kroma sync --background --debounce 2
+Nice=19
+IOSchedulingClass=idle

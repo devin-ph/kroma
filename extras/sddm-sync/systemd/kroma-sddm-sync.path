@@ -1,0 +1,10 @@
+# Installed by @REPO@/extras/sddm-sync/install; do not edit here.
+[Unit]
+Description=Watch @USER@'s staged login screen (kroma post phase)
+
+[Path]
+PathChanged=@STAGING@/checksum
+Unit=kroma-sddm-sync.service
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,10 @@
+[Unit]
+Description=Watch wallpaper library & glass policy for kroma cache sync
+
+[Path]
+PathChanged=%h/Pictures/Wallpapers
+PathChanged=%h/.config/kroma/glass-policy.conf
+Unit=kroma-cache.service
+
+[Install]
+WantedBy=default.target

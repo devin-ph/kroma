@@ -1,0 +1,12 @@
+[SddmGreeterTheme]
+Name=kroma
+Description=The desktop's lock screen layout over the last activated wallpaper, blurred (sddm-kroma-sync)
+Author=devin
+License=MIT
+Type=sddm-theme
+Version=1.0
+MainScript=Main.qml
+ConfigFile=theme.conf
+Theme-Id=kroma
+Theme-API=2.0
+QtVersion=6

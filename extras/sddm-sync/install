@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+# Install or uninstall kroma-sddm-sync (root-owned login screen bridge for SDDM).
+# Usage: sudo ./extras/sddm-sync/install [--uninstall] [--user NAME]
+set -euo pipefail
+
+SCRIPT_DIR=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
+REPO=$(cd "$SCRIPT_DIR/../.." && pwd)
+UNINSTALL=0
+USER_NAME="${SUDO_USER:-}"
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --uninstall) UNINSTALL=1; shift ;;
+        --user) USER_NAME="$2"; shift 2 ;;
+        -h|--help)
+            echo "Usage: sudo $0 [--uninstall] [--user NAME]"
+            exit 0
+            ;;
+        *) echo "Unknown option: $1" >&2; exit 2 ;;
+    esac
+done
+
+if [[ $EUID -ne 0 ]]; then
+    echo "Error: run with sudo" >&2
+    exit 1
+fi
+
+if [[ $UNINSTALL -eq 1 ]]; then
+    systemctl disable --now kroma-sddm-sync.path kroma-sddm-sync.service 2>/dev/null || true
+    rm -f /etc/systemd/system/kroma-sddm-sync.{path,service}
+    rm -f /usr/local/libexec/kroma-sddm-sync
+    rm -f /etc/sddm.conf.d/20-theme.conf
+    rm -rf /usr/share/sddm/themes/kroma /usr/local/share/fonts/kroma-sddm
+    systemctl daemon-reload
+    echo "kroma-sddm-sync uninstalled."
+    exit 0
+fi
+
+if [[ -z $USER_NAME ]]; then
+    echo "Error: specify desktop user via --user NAME or run via sudo" >&2
+    exit 1
+fi
+
+USER_UID=$(id -u "$USER_NAME")
+USER_HOME=$(getent passwd "$USER_NAME" | cut -d: -f6)
+STAGING="$USER_HOME/.local/state/kroma/sddm"
+BIN="$REPO/target/release/kroma-sddm-sync"
+
+if [[ ! -x $BIN ]]; then
+    echo "Error: $BIN not found. Build first with: cargo build --release --workspace" >&2
+    exit 1
+fi
+
+install -Dm755 "$BIN" /usr/local/libexec/kroma-sddm-sync
+
+rm -rf /usr/share/sddm/themes/kroma
+cp -r "$SCRIPT_DIR/sddm-theme" /usr/share/sddm/themes/kroma
+ln -sfn /var/lib/sddm-theme/current/theme.conf /usr/share/sddm/themes/kroma/theme.conf.user
+chown -R root:root /usr/share/sddm/themes/kroma
+
+# Copy desktop typography fonts if installed for the user
+if [[ -d "$USER_HOME/.local/share/fonts" ]]; then
+    mkdir -p /usr/local/share/fonts/kroma-sddm
+    find "$USER_HOME/.local/share/fonts" -type f \( -path '*/Lora/*.ttf' -o -path '*/BeVietnamPro/*.ttf' \) \
+        -exec install -m644 {} /usr/local/share/fonts/kroma-sddm/ \; 2>/dev/null || true
+    command -v fc-cache >/dev/null && fc-cache -f /usr/local/share/fonts/kroma-sddm || true
+fi
+
+for unit in kroma-sddm-sync.path kroma-sddm-sync.service; do
+    sed -e "s|@REPO@|$REPO|g" \
+        -e "s|@USER@|$USER_NAME|g" \
+        -e "s|@UID@|$USER_UID|g" \
+        -e "s|@STAGING@|$STAGING|g" \
+        "$SCRIPT_DIR/systemd/$unit" > "/etc/systemd/system/$unit"
+    chmod 644 "/etc/systemd/system/$unit"
+done
+
+mkdir -p /etc/sddm.conf.d
+cat > /etc/sddm.conf.d/20-theme.conf <<'EOF'
+[Theme]
+Current=kroma
+CursorTheme=Bibata-Modern-Classic
+CursorSize=24
+EOF
+
+systemctl daemon-reload
+systemctl enable --now kroma-sddm-sync.path
+if [[ -f "$STAGING/checksum" ]]; then
+    systemctl start kroma-sddm-sync.service || true
+fi
+echo "kroma-sddm-sync installed for $USER_NAME (watching $STAGING)."
