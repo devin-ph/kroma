@@ -12,12 +12,20 @@ Wallpaper-driven OKLCH semantic palette engine, Washi/Shoji surface policy gener
   - `extras/systemd/`: user `systemd` path unit for automatic background cache sync.
   - `extras/sddm-sync/`: zero-Python hardened `kroma-sddm-sync` binary + SDDM theme for synchronized login screens.
 
-## Build & Install
+## Quick Install (1 command)
 
 ```bash
-cargo build --release --workspace
-install -Dm755 target/release/kroma ~/.local/bin/kroma
-kroma init
-kroma doctor
-kroma sync
+git clone https://github.com/devin-ph/kroma ~/src/kroma
+cd ~/src/kroma
+./install.sh --sync            # add --with-sddm if you use SDDM
+```
+
+### Usage
+
+```bash
+kroma apply /path/to/wallpaper.jpg   # apply wallpaper + sync all consumers
+kroma sync                           # pre-warm & prune thumbs + palette cache
+kroma preview /path/to/wallpaper.jpg # instant palette.json preview
+kroma library random                 # pick and apply a random wallpaper
+kroma doctor                         # check config, backend, tools, and cache health
 ```
